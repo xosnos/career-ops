@@ -54,6 +54,22 @@ function canonicalizeSeparators(numStr) {
   return numStr.replace(grouped, '$1').replace(sep, '.');
 }
 
+/**
+ * The text with every hyphen look-alike a posting may carry between two bounds
+ * written as an ASCII hyphen: the Unicode hyphen (U+2010), the non-breaking
+ * hyphen (U+2011) that word processors insert, the figure dash (U+2012), the
+ * minus sign (U+2212) and the small and full-width hyphen-minus. The range
+ * patterns accept only "-", the en dash and the em dash, so "80k" + U+2011 +
+ * "90k" read as nothing. Each character maps to one, so every offset into the
+ * text stays valid.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function unifyRangeDashes(raw) {
+  return String(raw ?? '').replace(/[\u2010-\u2012\u2212\uFE63\uFF0D]/g, '-');
+}
+
 const ISO_4217_CODES = new Set(Intl.supportedValuesOf('currency'));
 
 /**
@@ -173,7 +189,7 @@ function parseChineseAmount(raw) {
  * @returns {{min: number, max: number, mid: number} | null}
  */
 export function parseAmount(raw) {
-  let s = String(raw ?? '').trim();
+  let s = unifyRangeDashes(raw).trim();
   if (!s || s === '?' || s === '-' || /^(n\/?a|null)$/i.test(s)) return null;
   if (ZH_HINT_RE.test(s)) return parseChineseAmount(s);
   // Decided on the whole string, before any label, bullet suffix or note is
@@ -279,6 +295,24 @@ export function parseAmount(raw) {
   return null;
 }
 
+// An annual marker that describes a review ("révision annuelle", "annual
+// review") is timing prose, not the pay period of the figure.
+const ANNUAL_WORD = String.raw`(?:annual(?:ly)?|yearly|annuel(?:le|lement)?|anual(?:mente)?|j[äa]hrlich(?:e|en)?|annuo|annuale|jaarlijks(?:e)?|rocznie)`;
+const REVIEW_WORD = String.raw`(?:r[ée]vision|revisi[óo]n|revisione|review(?:ed|s)?|raise|increase|adjustment|erh[öo]hung|anpassung|aumento|herziening)`;
+const REVIEW_THEN_ANNUAL_RE = new RegExp(String.raw`\b${REVIEW_WORD}\s+(?:\w+\s+)?${ANNUAL_WORD}\b`, 'giu');
+const ANNUAL_THEN_REVIEW_RE = new RegExp(String.raw`\b${ANNUAL_WORD}\s+(?:salary\s+)?${REVIEW_WORD}\b`, 'giu');
+
+/**
+ * The text with review-timing phrases ("annual review", "révision annuelle")
+ * blanked out.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function withoutReviewTiming(raw) {
+  return String(raw ?? '').replace(REVIEW_THEN_ANNUAL_RE, ' ').replace(ANNUAL_THEN_REVIEW_RE, ' ');
+}
+
 /**
  * The pay period a compensation string names, or null when it names none.
  *
@@ -292,14 +326,7 @@ export function compensationPeriod(raw) {
   const zh = value.normalize('NFKC');
   if (ZH_ANNUAL_RE.test(zh) || /\d\s*薪/.test(zh)) return 'annual';
   if (ZH_MONTHLY_RE.test(zh)) return 'monthly';
-  // An annual marker that describes a review ("révision annuelle", "annual
-  // review") is timing prose, not the pay period of the figure.
-  const ANNUAL_WORD = String.raw`(?:annual(?:ly)?|yearly|annuel(?:le|lement)?|anual(?:mente)?|j[äa]hrlich(?:e|en)?|annuo|annuale|jaarlijks(?:e)?|rocznie)`;
-  const REVIEW_WORD = String.raw`(?:r[ée]vision|revisi[óo]n|revisione|review(?:ed|s)?|raise|increase|adjustment|erh[öo]hung|anpassung|aumento|herziening)`;
-  const withoutReviewTiming = value
-    .replace(new RegExp(String.raw`\b${REVIEW_WORD}\s+(?:\w+\s+)?${ANNUAL_WORD}\b`, 'giu'), ' ')
-    .replace(new RegExp(String.raw`\b${ANNUAL_WORD}\s+(?:salary\s+)?${REVIEW_WORD}\b`, 'giu'), ' ');
-  if (/(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)(?![\p{L}\p{N}])|\bper\s+(?:year|yr|annum|jaar|[åa]r)\b|\b(?:annual(?:ly)?|yearly|jahresgehalt|jahreslohn|pro\s+jahr|im\s+jahr|j[äa]hrlich|par\s+an|annuel(?:le|lement)?|salario\s+anual|al\s+a[ñn]o|por\s+a[ñn]o|anual(?:mente)?|por\s+ano|ao\s+ano|all['’]anno|annuo|annuale|annualmente|jaarsalaris|jaarlijks|rocznie|[åa]rsl[øö]nn?)\b)/iu.test(withoutReviewTiming)) return 'annual';
+  if (/(?:\/\s*(?:year|yr|y|jahr|an|a[ñn]o|ano|jaar|anno|rok|[åa]r)(?![\p{L}\p{N}])|\bper\s+(?:year|yr|annum|jaar|[åa]r)\b|\b(?:annual(?:ly)?|yearly|jahresgehalt|jahreslohn|pro\s+jahr|im\s+jahr|j[äa]hrlich|par\s+an|annuel(?:le|lement)?|salario\s+anual|al\s+a[ñn]o|por\s+a[ñn]o|anual(?:mente)?|por\s+ano|ao\s+ano|all['’]anno|annuo|annuale|annualmente|jaarsalaris|jaarlijks|rocznie|[åa]rsl[øö]nn?)\b)/iu.test(withoutReviewTiming(value))) return 'annual';
   const withoutBonusInstallment = value
     .replace(/\b1[234][.,]?\s*(?:monatsgeh[äa]lter|monatsgehalt|monatslohn|mois|m[êe]s|mensualidades|pagas)\b/gi, ' ');
   if (/(?:\/\s*(?:month|mo|monat|mon\.?|mois|m[êe]s|mes|mese|mnd|maand|mies(?:i[ąa]c|\.)?|m[ěe]s(?:[íi]c|\.)?|m[åa]n(?:ad|ed)|h[óo])(?![\p{L}\p{N}])|\bper\s+(?:month|mo|maand|mese|[åa]r\s*m[åa]nad|m[åa]nad|m[åa]ned(?:en)?)(?![\p{L}\p{N}])|\b(?:monthly|monatsgehalt|monatslohn|pro\s+monat|im\s+monat|monatlich|salaire\s+mensuel|par\s+mois|mensuel(?:le|lement)?|salario\s+mensual|sueldo\s+mensual|al\s+mes|por\s+mes|mensual(?:es|mente)?|sal[áa]rio\s+mensal|por\s+m[êe]s|ao\s+m[êe]s|mensal(?:mente)?|maandelijks|maandsalaris|al\s+mese|mensile|mensilmente|miesi[ęe]cznie|na\s+miesi[ąa]c|m[åa]nedsl[øo]nn?|m[åa]nadsl[öo]n|m[åa]natligen|m[åa]nedlig|m[ěe]s[íi][čc]n[ěe]|havonta|havi)\b)/iu.test(withoutBonusInstallment)) return 'monthly';
